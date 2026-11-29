@@ -2,37 +2,38 @@ import { Modal, Pressable, StyleSheet, useColorScheme, View } from 'react-native
 
 import { ThemedText } from '@/components/themed-text';
 import { Colors, Spacing } from '@/constants/theme';
-import { usePhotoPicker } from '@/hooks/usePhotoPicker';
 
 interface PhotoPickerSheetProps {
   visible: boolean;
   onClose: () => void;
-  /** Dialog címe – alapértelmezés: "New Photo" */
   title?: string;
-  /** Egyedi kezelők (pl. kép cseréje a szerkesztőben); ha nincs megadva, a szerkesztőt nyitja meg */
-  onCamera?: () => Promise<void> | void;
-  onGallery?: () => Promise<void> | void;
+  description?: string;
+  onCamera: () => Promise<void> | void;
+  onGallery: () => Promise<void> | void;
 }
 
+/** Asks whether the next photo comes from the camera or the gallery. */
 export function PhotoPickerSheet({
   visible,
   onClose,
-  title = 'New Photo',
+  title = 'Add photo',
+  description = 'Photograph the feature, or attach an image you already have.',
   onCamera,
   onGallery,
 }: PhotoPickerSheetProps) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme === 'unspecified' ? 'light' : colorScheme];
-  const { openCamera, openGallery } = usePhotoPicker();
 
+  // Closed before the handler runs: the picker opens a native screen, and
+  // leaving a modal stacked underneath it causes rendering glitches.
   async function handleCamera() {
     onClose();
-    await (onCamera ?? openCamera)();
+    await onCamera();
   }
 
   async function handleGallery() {
     onClose();
-    await (onGallery ?? openGallery)();
+    await onGallery();
   }
 
   return (
@@ -52,7 +53,7 @@ export function PhotoPickerSheet({
           </ThemedText>
 
           <ThemedText type="small" themeColor="textSecondary" style={styles.description}>
-            You can choose an existing image from your gallery or take one with the camera.
+            {description}
           </ThemedText>
 
           {/* Camera + Gallery gombok */}
@@ -65,7 +66,7 @@ export function PhotoPickerSheet({
               ]}
               onPress={handleCamera}
               accessibilityRole="button"
-              accessibilityLabel="Kamera megnyitása"
+              accessibilityLabel="Open camera"
             >
               <ThemedText type="small" style={styles.actionLabel}>
                 Camera
@@ -80,7 +81,7 @@ export function PhotoPickerSheet({
               ]}
               onPress={handleGallery}
               accessibilityRole="button"
-              accessibilityLabel="Galéria megnyitása"
+              accessibilityLabel="Open gallery"
             >
               <ThemedText type="small" style={styles.actionLabel}>
                 Gallery

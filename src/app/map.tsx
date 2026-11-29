@@ -1,4 +1,3 @@
-import { Image } from 'expo-image';
 import { router, useLocalSearchParams } from 'expo-router';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -9,38 +8,51 @@ import {
   useColorScheme,
   View,
 } from 'react-native';
-import MapView, { PROVIDER_GOOGLE, Region } from 'react-native-maps';
+import MapView, { MapType, Polygon, Polyline, PROVIDER_GOOGLE, Region } from 'react-native-maps';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { ClusterMarker } from '@/components/ClusterMarker';
+import { FeatureMarker } from '@/components/FeatureMarker';
 import { FilterPanel } from '@/components/FilterPanel';
-import { PhotoMarker } from '@/components/PhotoMarker';
-import { PhotoPickerSheet } from '@/components/PhotoPickerSheet';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ViewToggle } from '@/components/ViewToggle';
+import { GEOMETRY_COLORS, POLYGON_FILL } from '@/constants/geometry';
+import {
+  CLUSTER_ZOOM_MIN_DELTA,
+  CLUSTER_ZOOM_PADDING,
+  FALLBACK_REGION,
+  FOCUS_DELTA,
+} from '@/constants/map';
 import { Colors, Spacing } from '@/constants/theme';
+import { useDraftFeature } from '@/context/DraftFeatureContext';
+import { Feature } from '@/db/types';
 import { useFilters } from '@/hooks/useFilters';
 import {
   boundsRegion,
   ClusterMarkerData,
-  locatedPhotos,
+  mappableFeatures,
   prepareMarkers,
-} from '@/services/clusterService';
+  prepareShapes,
+} from '@/services/mapService';
 
-const FALLBACK_REGION: Region = {
-  latitude: 47.4979,
-  longitude: 19.0402,
-  latitudeDelta: 0.2,
-  longitudeDelta: 0.2,
+/** Satellite first: imagery is what makes a geological feature recognisable. */
+const MAP_TYPES: MapType[] = ['hybrid', 'standard', 'terrain'];
+
+const MAP_TYPE_LABELS: Record<string, string> = {
+  hybrid: 'Satellite',
+  standard: 'Map',
+  terrain: 'Terrain',
 };
 
-const CLUSTER_ZOOM_PADDING = 2;
-const CLUSTER_ZOOM_MIN_DELTA = 0.002;
-
+/**
+ * The main map: every collected feature, and the entry point for drawing a new
+ * one. Point features cluster as the map zooms out; lines and polygons always
+ * render as their actual shape.
+ */
 export default function MapScreen() {
-  const [pickerVisible, setPickerVisible] = useState(false);
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [mapTypeIndex, setMapTypeIndex] = useState(0);
 
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme === 'unspecified' ? 'light' : colorScheme];
@@ -51,9 +63,11 @@ export default function MapScreen() {
     longitude?: string;
   }>();
 
-  const { filteredPhotos, loading, failed, query, setQuery, isFiltering, clearFilters } =
+  const { filteredFeatures, loading, failed, query, setQuery, isFiltering, clearFilters } =
     useFilters();
-  const geotagged = locatedPhotos(filteredPhotos);
+  const { clearDraft } = useDraftFeature();
+
+  const mappable = useMemo(() => mappableFeatures(filteredFeatures), [filteredFeatures]);
 
   const mapRef = useRef<MapView | null>(null);
   const didFit = useRef(false);
@@ -63,41 +77,49 @@ export default function MapScreen() {
   const hasFocus = Number.isFinite(focusLat) && Number.isFinite(focusLon);
 
   const initialRegion: Region = hasFocus
-    ? { latitude: focusLat, longitude: focusLon, latitudeDelta: 0.01, longitudeDelta: 0.01 }
+    ? {
+        latitude: focusLat,
+        longitude: focusLon,
+        latitudeDelta: FOCUS_DELTA,
+        longitudeDelta: FOCUS_DELTA,
+      }
     : FALLBACK_REGION;
 
   const [region, setRegion] = useState<Region>(initialRegion);
 
-  const markers = useMemo(() => prepareMarkers(filteredPhotos, region), [filteredPhotos, region]);
+  // Clustering depends on the visible span, so it is recomputed when the
+  // gesture settles rather than on every frame of the pan.
+  const markers = useMemo(() => prepareMarkers(mappable, region), [mappable, region]);
+  const shapes = useMemo(() => prepareShapes(mappable), [mappable]);
 
   useEffect(() => {
-    if (hasFocus || didFit.current || geotagged.length === 0) return;
+    if (hasFocus || didFit.current || mappable.length === 0) return;
 
     didFit.current = true;
-    mapRef.current?.animateToRegion(boundsRegion(filteredPhotos, FALLBACK_REGION), 400);
-  }, [filteredPhotos, geotagged.length, hasFocus]);
+    mapRef.current?.animateToRegion(boundsRegion(mappable, FALLBACK_REGION), 400);
+  }, [mappable, hasFocus]);
 
   function handleClusterPress(cluster: ClusterMarkerData) {
-    const target = boundsRegion(
-      cluster.photos,
-      FALLBACK_REGION,
-      CLUSTER_ZOOM_PADDING,
-      CLUSTER_ZOOM_MIN_DELTA,
+    mapRef.current?.animateToRegion(
+      boundsRegion(cluster.features, FALLBACK_REGION, CLUSTER_ZOOM_PADDING, CLUSTER_ZOOM_MIN_DELTA),
+      350,
     );
-    mapRef.current?.animateToRegion(target, 350);
   }
 
-  const showEmptyOverlay = !loading && !failed && geotagged.length === 0;
+  function openFeature(feature: Feature) {
+    router.push(`/feature/${feature.id}`);
+  }
+
+  function startDrawing() {
+    // A leftover draft from an abandoned capture must not seed the new one.
+    clearDraft();
+    router.push('/feature/draw');
+  }
+
+  const showEmptyOverlay = !loading && !failed && mappable.length === 0;
 
   return (
     <ThemedView style={styles.container}>
-      <Image
-        source={require('@/assets/images/background_map.png')}
-        style={styles.background}
-        contentFit="cover"
-        pointerEvents="none"
-      />
-
       <SafeAreaView style={styles.safeArea}>
         <View style={styles.header}>
           <TextInput
@@ -105,9 +127,9 @@ export default function MapScreen() {
               styles.searchBar,
               { backgroundColor: colors.backgroundElement, color: colors.text },
             ]}
-            placeholder="Search..."
+            placeholder="Search features..."
             placeholderTextColor={colors.textSecondary}
-            accessibilityLabel="Search"
+            accessibilityLabel="Search features"
             value={query}
             onChangeText={setQuery}
             autoCorrect={false}
@@ -121,18 +143,60 @@ export default function MapScreen() {
             ref={mapRef}
             style={styles.map}
             provider={PROVIDER_GOOGLE}
+            mapType={MAP_TYPES[mapTypeIndex]}
             initialRegion={initialRegion}
             onRegionChangeComplete={setRegion}
+            showsUserLocation
+            showsMyLocationButton
           >
+            {/* Lines and polygons, drawn beneath the markers */}
+            {shapes.map(shape =>
+              shape.feature.geometry_type === 'line' ? (
+                <Polyline
+                  key={shape.key}
+                  coordinates={shape.coordinates}
+                  strokeWidth={focusId === String(shape.feature.id) ? 6 : 4}
+                  strokeColor={GEOMETRY_COLORS.line}
+                  tappable
+                  onPress={() => openFeature(shape.feature)}
+                />
+              ) : (
+                <Polygon
+                  key={shape.key}
+                  coordinates={shape.coordinates}
+                  strokeWidth={focusId === String(shape.feature.id) ? 5 : 3}
+                  strokeColor={GEOMETRY_COLORS.polygon}
+                  fillColor={POLYGON_FILL}
+                  tappable
+                  onPress={() => openFeature(shape.feature)}
+                />
+              ),
+            )}
+
+            {/* Label markers for shapes, so they can be opened by tapping */}
+            {shapes.map(shape => (
+              <FeatureMarker
+                key={`${shape.key}-anchor`}
+                feature={shape.feature}
+                latitude={shape.anchor.latitude}
+                longitude={shape.anchor.longitude}
+                selected={focusId === String(shape.feature.id)}
+                onPress={openFeature}
+              />
+            ))}
+
+            {/* Point features, clustered */}
             {markers.map(marker =>
               marker.type === 'cluster' ? (
                 <ClusterMarker key={marker.key} cluster={marker} onPress={handleClusterPress} />
               ) : (
-                <PhotoMarker
+                <FeatureMarker
                   key={marker.key}
-                  photo={marker.photo}
-                  selected={focusId === String(marker.photo.id)}
-                  onPress={() => router.push(`/photo/${marker.photo.id}`)}
+                  feature={marker.feature}
+                  latitude={marker.latitude}
+                  longitude={marker.longitude}
+                  selected={focusId === String(marker.feature.id)}
+                  onPress={openFeature}
                 />
               ),
             )}
@@ -144,18 +208,32 @@ export default function MapScreen() {
             </View>
           )}
 
+          {/* Base map switch – satellite, plain map or terrain */}
+          <Pressable
+            style={({ pressed }) => [
+              styles.mapTypeButton,
+              { backgroundColor: colors.background },
+              pressed && styles.pressed,
+            ]}
+            onPress={() => setMapTypeIndex(current => (current + 1) % MAP_TYPES.length)}
+            accessibilityRole="button"
+            accessibilityLabel={`Base map: ${MAP_TYPE_LABELS[MAP_TYPES[mapTypeIndex]]}`}
+          >
+            <ThemedText type="small" style={styles.mapTypeLabel}>
+              {MAP_TYPE_LABELS[MAP_TYPES[mapTypeIndex]]}
+            </ThemedText>
+          </Pressable>
+
           {showEmptyOverlay && (
             <View style={styles.emptyOverlay} pointerEvents="box-none">
               <View style={[styles.emptyCard, { backgroundColor: colors.background }]}>
                 <ThemedText type="small" style={styles.emptyTitle}>
-                  {isFiltering
-                    ? 'No matching photos with coordinates'
-                    : 'No photos with coordinates'}
+                  {isFiltering ? 'No features match the filters' : 'No features collected yet'}
                 </ThemedText>
                 <ThemedText type="small" themeColor="textSecondary" style={styles.emptyText}>
                   {isFiltering
-                    ? 'No photo matching the current filters has coordinates.'
-                    : 'Add a photo, or set a location for a saved photo.'}
+                    ? 'Adjust or clear the filters to see your other records.'
+                    : 'Draw a point, line or polygon to record your first observation.'}
                 </ThemedText>
                 <Pressable
                   style={({ pressed }) => [
@@ -163,12 +241,12 @@ export default function MapScreen() {
                     { backgroundColor: colors.backgroundElement },
                     pressed && styles.pressed,
                   ]}
-                  onPress={isFiltering ? clearFilters : () => setPickerVisible(true)}
+                  onPress={isFiltering ? clearFilters : startDrawing}
                   accessibilityRole="button"
-                  accessibilityLabel={isFiltering ? 'Clear filters' : 'Add photo'}
+                  accessibilityLabel={isFiltering ? 'Clear filters' : 'New feature'}
                 >
                   <ThemedText type="small" style={styles.emptyActionLabel}>
-                    {isFiltering ? 'Clear filters' : 'Add photo'}
+                    {isFiltering ? 'Clear filters' : 'New feature'}
                   </ThemedText>
                 </Pressable>
               </View>
@@ -184,27 +262,22 @@ export default function MapScreen() {
             accessibilityLabel={isFiltering ? 'Filters (active)' : 'Filters'}
           >
             <ThemedText type="small">Filters</ThemedText>
-            {/* Aktív szűrő jelző pont */}
             {isFiltering && <View style={styles.filtersBadge} />}
           </Pressable>
 
           <Pressable
-            style={[styles.cameraButton, { backgroundColor: colors.backgroundElement }]}
-            onPress={() => setPickerVisible(true)}
+            style={({ pressed }) => [styles.drawButton, pressed && styles.pressed]}
+            onPress={startDrawing}
             accessibilityRole="button"
-            accessibilityLabel="Add photo"
+            accessibilityLabel="New feature"
           >
-            <Image
-              source={require('@/assets/images/camera_icon.png')}
-              style={styles.cameraIcon}
-              contentFit="contain"
-              tintColor={colors.text}
-            />
+            <ThemedText type="small" style={styles.drawButtonLabel}>
+              + New feature
+            </ThemedText>
           </Pressable>
         </View>
       </SafeAreaView>
 
-      <PhotoPickerSheet visible={pickerVisible} onClose={() => setPickerVisible(false)} />
       <FilterPanel visible={filtersVisible} onClose={() => setFiltersVisible(false)} />
     </ThemedView>
   );
@@ -213,14 +286,6 @@ export default function MapScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-  },
-  background: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    opacity: 0.18,
   },
   safeArea: {
     flex: 1,
@@ -252,6 +317,18 @@ const styles = StyleSheet.create({
     position: 'absolute',
     top: Spacing.three,
     right: Spacing.three,
+  },
+  mapTypeButton: {
+    position: 'absolute',
+    left: Spacing.two,
+    bottom: Spacing.two,
+    paddingVertical: Spacing.one,
+    paddingHorizontal: Spacing.two,
+    borderRadius: Spacing.five,
+    opacity: 0.9,
+  },
+  mapTypeLabel: {
+    fontWeight: '600',
   },
   emptyOverlay: {
     position: 'absolute',
@@ -311,15 +388,16 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: '#E53935',
   },
-  cameraButton: {
-    width: 44,
+  drawButton: {
+    flex: 1,
     height: 44,
-    borderRadius: 22,
+    borderRadius: Spacing.five,
+    backgroundColor: '#208AEF',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  cameraIcon: {
-    width: 24,
-    height: 24,
+  drawButtonLabel: {
+    color: '#ffffff',
+    fontWeight: '700',
   },
 });

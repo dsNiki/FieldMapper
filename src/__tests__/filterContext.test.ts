@@ -1,4 +1,4 @@
-// filterContext unit tesztek – a filterReducer állapotátmenetei
+// filterContext unit tests – the state transitions of filterReducer
 
 import { FilterState, filterReducer } from '@/context/FilterContext';
 import { Coordinate } from '@/services/geoService';
@@ -6,6 +6,7 @@ import { Coordinate } from '@/services/geoService';
 const initialState: FilterState = {
   query: '',
   categoryId: null,
+  geometryType: null,
   dateFrom: null,
   dateTo: null,
   radiusCenter: null,
@@ -23,9 +24,23 @@ const triangle: Coordinate[] = [
 
 describe('filterReducer', () => {
   it('sets the query', () => {
-    const next = filterReducer(initialState, { type: 'SET_QUERY', query: 'naplemente' });
-    expect(next.query).toBe('naplemente');
+    const next = filterReducer(initialState, { type: 'SET_QUERY', query: 'outcrop' });
+    expect(next.query).toBe('outcrop');
     expect(next.categoryId).toBeNull();
+  });
+
+  it('sets the geometry type', () => {
+    const next = filterReducer(initialState, { type: 'SET_GEOMETRY_TYPE', geometryType: 'line' });
+    expect(next.geometryType).toBe('line');
+  });
+
+  it('clears the geometry type when null is given', () => {
+    const withType = filterReducer(initialState, {
+      type: 'SET_GEOMETRY_TYPE',
+      geometryType: 'polygon',
+    });
+    const next = filterReducer(withType, { type: 'SET_GEOMETRY_TYPE', geometryType: null });
+    expect(next.geometryType).toBeNull();
   });
 
   it('sets the category', () => {
@@ -61,15 +76,16 @@ describe('filterReducer', () => {
   });
 
   it('keeps the other fields untouched when one is set', () => {
-    const withQuery = filterReducer(initialState, { type: 'SET_QUERY', query: 'balaton' });
+    const withQuery = filterReducer(initialState, { type: 'SET_QUERY', query: 'borehole' });
     const next = filterReducer(withQuery, { type: 'SET_CATEGORY', categoryId: 7 });
-    expect(next.query).toBe('balaton');
+    expect(next.query).toBe('borehole');
     expect(next.categoryId).toBe(7);
   });
 
   it('resets every field on CLEAR', () => {
-    let state = filterReducer(initialState, { type: 'SET_QUERY', query: 'balaton' });
+    let state = filterReducer(initialState, { type: 'SET_QUERY', query: 'fault' });
     state = filterReducer(state, { type: 'SET_CATEGORY', categoryId: 2 });
+    state = filterReducer(state, { type: 'SET_GEOMETRY_TYPE', geometryType: 'polygon' });
     state = filterReducer(state, {
       type: 'SET_DATE_RANGE',
       dateFrom: '2024-01-01',
@@ -85,8 +101,9 @@ describe('filterReducer', () => {
     const state: FilterState = { ...initialState };
     const snapshot = JSON.stringify(state);
 
-    filterReducer(state, { type: 'SET_QUERY', query: 'hegyek' });
+    filterReducer(state, { type: 'SET_QUERY', query: 'outcrop' });
     filterReducer(state, { type: 'SET_CATEGORY', categoryId: 1 });
+    filterReducer(state, { type: 'SET_GEOMETRY_TYPE', geometryType: 'line' });
     filterReducer(state, { type: 'SET_DATE_RANGE', dateFrom: '2024-01-01', dateTo: null });
     filterReducer(state, { type: 'SET_RADIUS', center, meters: 500 });
     filterReducer(state, { type: 'SET_POLYGON', polygon: triangle });

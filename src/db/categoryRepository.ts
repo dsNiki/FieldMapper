@@ -2,18 +2,20 @@ import { DEFAULT_CATEGORIES } from '@/constants/categories';
 import { getConnection } from '@/db/database';
 import { Category } from '@/db/types';
 
-/**
- * Visszaadja az összes kategóriát névsorrendben.
- */
+/** All feature classes, alphabetically. */
 export async function getAllCategories(): Promise<Category[]> {
   const db = getConnection();
   return db.getAllAsync<Category>('SELECT * FROM categories ORDER BY name ASC');
 }
 
+export async function getCategoryByName(name: string): Promise<Category | null> {
+  const db = getConnection();
+  return db.getFirstAsync<Category>('SELECT * FROM categories WHERE name = ?', name);
+}
+
 /**
- * Betölti az előre definiált kategóriákat az adatbázisba.
- * INSERT OR IGNORE: ha már léteznek, nem fut le újra, így biztonságosan
- * hívható minden alkalmazásindításkor.
+ * Loads the predefined feature classes.
+ * INSERT OR IGNORE makes this safe to run on every app start.
  */
 export async function seedCategories(): Promise<void> {
   const db = getConnection();

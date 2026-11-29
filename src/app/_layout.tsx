@@ -4,10 +4,10 @@ import { useEffect, useState } from 'react';
 import { useColorScheme } from 'react-native';
 
 import { AreaPickProvider } from '@/context/AreaPickContext';
+import { DraftFeatureProvider } from '@/context/DraftFeatureContext';
+import { FeatureProvider } from '@/context/FeatureContext';
 import { FilterProvider } from '@/context/FilterContext';
 import { LocationPickProvider } from '@/context/LocationPickContext';
-import { PendingPhotoProvider } from '@/context/PendingPhotoContext';
-import { PhotoProvider } from '@/context/PhotoContext';
 import { seedCategories } from '@/db/categoryRepository';
 import { initDatabase } from '@/db/database';
 
@@ -17,6 +17,8 @@ export default function RootLayout() {
   const colorScheme = useColorScheme();
   const [databaseReady, setDatabaseReady] = useState(false);
 
+  // Nothing renders until the schema is in place, because every repository
+  // call throws while the connection is still unpublished.
   useEffect(() => {
     initDatabase()
       .then(() => seedCategories())
@@ -25,6 +27,8 @@ export default function RootLayout() {
         SplashScreen.hideAsync();
       })
       .catch(() => {
+        // Still release the splash screen: the screens show their own error
+        // state, which is more useful than a frozen splash.
         setDatabaseReady(true);
         SplashScreen.hideAsync();
       });
@@ -34,30 +38,29 @@ export default function RootLayout() {
 
   return (
     <ThemeProvider value={colorScheme === 'dark' ? DarkTheme : DefaultTheme}>
-      <PhotoProvider>
+      <FeatureProvider>
         <FilterProvider>
-          <PendingPhotoProvider>
+          <DraftFeatureProvider>
             <LocationPickProvider>
               <AreaPickProvider>
                 <Stack screenOptions={{ headerShown: false }}>
                   <Stack.Screen name="index" />
                   <Stack.Screen name="map" />
                   <Stack.Screen name="list" />
-                  <Stack.Screen
-                    name="photo/add"
-                    options={{ presentation: 'transparentModal', animation: 'fade' }}
-                  />
-                  {/* Nem modális: a térkép modál konténerben nem rajzolódik ki Androidon */}
-                  <Stack.Screen name="photo/pick-location" options={{ presentation: 'card' }} />
-                  {/* Nem modális: a térkép modál konténerben nem rajzolódik ki Androidon */}
-                  <Stack.Screen name="photo/pick-area" options={{ presentation: 'card' }} />
-                  <Stack.Screen name="photo/[id]" options={{ presentation: 'card' }} />
+                  {/* Every map-bearing screen is a card, never a modal: on
+                      Android a Google Map inside a native modal container
+                      renders blank. */}
+                  <Stack.Screen name="feature/draw" options={{ presentation: 'card' }} />
+                  <Stack.Screen name="feature/attributes" options={{ presentation: 'card' }} />
+                  <Stack.Screen name="feature/[id]" options={{ presentation: 'card' }} />
+                  <Stack.Screen name="pick/location" options={{ presentation: 'card' }} />
+                  <Stack.Screen name="pick/area" options={{ presentation: 'card' }} />
                 </Stack>
               </AreaPickProvider>
             </LocationPickProvider>
-          </PendingPhotoProvider>
+          </DraftFeatureProvider>
         </FilterProvider>
-      </PhotoProvider>
+      </FeatureProvider>
     </ThemeProvider>
   );
 }

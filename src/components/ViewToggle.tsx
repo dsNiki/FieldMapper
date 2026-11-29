@@ -18,7 +18,7 @@ export function ViewToggle() {
         style={[styles.button, isMap && styles.buttonActive]}
         onPress={() => router.replace('/map')}
         accessibilityRole="button"
-        accessibilityLabel="Térkép nézet"
+        accessibilityLabel="Map view"
         accessibilityState={{ selected: isMap }}
       >
         <ThemedText
@@ -33,7 +33,7 @@ export function ViewToggle() {
         style={[styles.button, isList && styles.buttonActive]}
         onPress={() => router.replace('/list')}
         accessibilityRole="button"
-        accessibilityLabel="Lista nézet"
+        accessibilityLabel="List view"
         accessibilityState={{ selected: isList }}
       >
         <ThemedText
@@ -60,7 +60,7 @@ const styles = StyleSheet.create({
     borderRadius: Spacing.five,
   },
   buttonActive: {
-    backgroundColor: '#3C3C3E', // sötét aktív pill – light és dark módban is jól néz ki
+    backgroundColor: '#3C3C3E', // dark active pill – reads well in both themes
   },
   label: {
     fontWeight: '600',

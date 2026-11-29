@@ -1,11 +1,11 @@
 import { createContext, useCallback, useContext, useMemo, useRef } from 'react';
 
-import { Coordinate } from '@/components/LocationPicker';
+import { Coordinate } from '@/services/geoService';
 
 export interface LocationPickRequest {
-  /** Kezdeti pont, ahova a térkép pozicionál (null = alapértelmezett nézet) */
+  /** Where the map opens; null means the default view. */
   initial: Coordinate | null;
-  /** A kijelölt pont átadása a kérés indítójának */
+  /** Hands the picked point back to whoever opened the picker. */
   onPicked: (_coordinate: Coordinate) => void;
 }
 
@@ -17,11 +17,11 @@ interface LocationPickContextValue {
 const LocationPickContext = createContext<LocationPickContextValue | null>(null);
 
 /**
- * Átadja a térképes pontválasztó képernyőnek a kezdeti koordinátát,
- * és visszacsatolja a kiválasztott pontot a kérés indítójához.
+ * Passes the starting coordinate to the map point picker screen and routes the
+ * chosen point back to the caller.
  *
- * Ref-et használ state helyett: a kérés nem jelenik meg a felületen,
- * így nincs szükség újrarenderelésre.
+ * Deliberately a ref rather than state: the request never appears in the UI,
+ * so storing it must not trigger a re-render.
  */
 export function LocationPickProvider({ children }: { children: React.ReactNode }) {
   const requestRef = useRef<LocationPickRequest | null>(null);

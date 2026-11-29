@@ -1,181 +1,213 @@
-// filterService unit tesztek – filterByText, filterByCategory, filterByDateRange
+// filterService unit tests – text, class, geometry type and date filtering
 
-import { Photo } from '@/db/types';
 import {
   applyFilters,
   filterByCategory,
   filterByDateRange,
+  filterByGeometryType,
   filterByText,
 } from '@/services/filterService';
 
-let nextId = 1;
+import {
+  ids,
+  makeAttribute,
+  makeFeature,
+  makePhoto,
+  resetIds,
+  vertex,
+} from './support/featureFixtures';
 
-function makePhoto(overrides: Partial<Photo> = {}): Photo {
-  return {
-    id: nextId++,
-    uri: 'file:///photo.jpg',
-    title: null,
-    description: null,
-    created_at: null,
-    latitude: null,
-    longitude: null,
-    bearing: null,
-    width: null,
-    height: null,
-    aperture: null,
-    shutter_speed: null,
-    iso: null,
-    category_id: null,
-    added_at: '2024-01-01T00:00:00',
-    ...overrides,
-  };
-}
-
-const ids = (photos: Photo[]) => photos.map(p => p.id);
+beforeEach(resetIds);
 
 describe('filterService', () => {
   describe('filterByText', () => {
-    const sunset = makePhoto({ title: 'Naplemente', description: null, tags: [] });
-    const lake = makePhoto({ title: null, description: 'Balaton partján', tags: [] });
-    const tagged = makePhoto({ title: 'Kirándulás', tags: [{ id: 1, name: 'Hegyek' }] });
-    const noTags = makePhoto({ title: 'Város éjjel' });
-    const photos = [sunset, lake, tagged, noTags];
+    it('returns everything for an empty or whitespace query', () => {
+      const features = [makeFeature({ name: 'Outcrop' })];
 
-    it('matches the title', () => {
-      expect(ids(filterByText(photos, 'naplemente'))).toEqual([sunset.id]);
+      expect(filterByText(features, '')).toEqual(features);
+      expect(filterByText(features, '   ')).toEqual(features);
+    });
+
+    it('matches the name case-insensitively', () => {
+      const match = makeFeature({ name: 'Sandstone outcrop' });
+      const other = makeFeature({ name: 'Basalt dyke' });
+
+      expect(ids(filterByText([match, other], 'SANDSTONE'))).toEqual([match.id]);
     });
 
     it('matches the description', () => {
-      expect(ids(filterByText(photos, 'balaton'))).toEqual([lake.id]);
+      const match = makeFeature({ description: 'Strongly weathered surface' });
+      const other = makeFeature({ description: 'Fresh rock face' });
+
+      expect(ids(filterByText([match, other], 'weathered'))).toEqual([match.id]);
     });
 
-    it('matches a tag name', () => {
-      expect(ids(filterByText(photos, 'hegy'))).toEqual([tagged.id]);
+    it('matches an attribute key', () => {
+      const match = makeFeature({ attributes: [makeAttribute('Lithology', 'granite')] });
+      const other = makeFeature({ attributes: [makeAttribute('Observer', 'DN')] });
+
+      expect(ids(filterByText([match, other], 'lithology'))).toEqual([match.id]);
     });
 
-    it('is case-insensitive', () => {
-      expect(ids(filterByText(photos, 'NAPLEMENTE'))).toEqual([sunset.id]);
-      expect(ids(filterByText(photos, 'hEgYeK'))).toEqual([tagged.id]);
+    it('matches an attribute value', () => {
+      const match = makeFeature({ attributes: [makeAttribute('Dip', '32')] });
+      const other = makeFeature({ attributes: [makeAttribute('Dip', '78')] });
+
+      expect(ids(filterByText([match, other], '32'))).toEqual([match.id]);
     });
 
-    it('returns the input as-is for an empty or whitespace-only query', () => {
-      expect(filterByText(photos, '')).toBe(photos);
-      expect(filterByText(photos, '   \t ')).toBe(photos);
+    it('matches a photo file name', () => {
+      const match = makeFeature({ photos: [makePhoto('1733820411930-a3f9c1.jpg')] });
+      const other = makeFeature({ photos: [makePhoto('1733820999999-zzzzzz.jpg')] });
+
+      expect(ids(filterByText([match, other], 'a3f9c1'))).toEqual([match.id]);
     });
 
-    it('requires every word to match some field (AND)', () => {
-      expect(ids(filterByText(photos, '  kirándulás   hegyek '))).toEqual([tagged.id]);
-      expect(filterByText(photos, 'kirándulás balaton')).toEqual([]);
+    it('requires every word to match, each in any field', () => {
+      const match = makeFeature({
+        name: 'Fault',
+        attributes: [makeAttribute('Dip', '32')],
+      });
+      const partial = makeFeature({ name: 'Fault', attributes: [makeAttribute('Dip', '78')] });
+
+      expect(ids(filterByText([match, partial], 'fault 32'))).toEqual([match.id]);
     });
 
-    it('handles photos without a tags field', () => {
-      expect(ids(filterByText(photos, 'város'))).toEqual([noTags.id]);
-      expect(filterByText([noTags], 'hegyek')).toEqual([]);
+    it('drops features with nothing to match against', () => {
+      expect(filterByText([makeFeature()], 'outcrop')).toEqual([]);
     });
   });
 
   describe('filterByCategory', () => {
-    const a = makePhoto({ category_id: 1 });
-    const b = makePhoto({ category_id: 2 });
-    const none = makePhoto({ category_id: null });
-    const photos = [a, b, none];
+    it('returns everything when no class is selected', () => {
+      const features = [makeFeature({ category_id: 1 }), makeFeature({ category_id: null })];
 
-    it('returns the input as-is when categoryId is null', () => {
-      expect(filterByCategory(photos, null)).toBe(photos);
+      expect(filterByCategory(features, null)).toEqual(features);
     });
 
-    it('keeps only photos with the given category', () => {
-      expect(ids(filterByCategory(photos, 2))).toEqual([b.id]);
-      expect(filterByCategory(photos, 99)).toEqual([]);
+    it('keeps only the selected class', () => {
+      const match = makeFeature({ category_id: 2 });
+      const other = makeFeature({ category_id: 3 });
+      const none = makeFeature({ category_id: null });
+
+      expect(ids(filterByCategory([match, other, none], 2))).toEqual([match.id]);
+    });
+  });
+
+  describe('filterByGeometryType', () => {
+    it('returns everything when no type is selected', () => {
+      const features = [makeFeature({ geometry_type: 'point' })];
+
+      expect(filterByGeometryType(features, null)).toEqual(features);
+    });
+
+    it('keeps only the selected type', () => {
+      const point = makeFeature({ geometry_type: 'point' });
+      const line = makeFeature({ geometry_type: 'line' });
+      const polygon = makeFeature({ geometry_type: 'polygon' });
+
+      expect(ids(filterByGeometryType([point, line, polygon], 'line'))).toEqual([line.id]);
     });
   });
 
   describe('filterByDateRange', () => {
-    const jan1 = makePhoto({ created_at: '2024-01-01T10:00:00' });
-    const jan15 = makePhoto({ created_at: '2024-01-15T12:00:00' });
-    const jan31Late = makePhoto({ created_at: '2024-01-31T23:30:00' });
-    const noDate = makePhoto({ created_at: null });
-    const photos = [jan1, jan15, jan31Late, noDate];
+    const march = makeFeature({ recorded_at: '2024-03-15T10:00:00' });
+    const june = makeFeature({ recorded_at: '2024-06-15T10:00:00' });
 
-    it('includes both bounds', () => {
-      const result = filterByDateRange(photos, '2024-01-01T10:00:00', '2024-01-15T12:00:00');
-      expect(ids(result)).toEqual([jan1.id, jan15.id]);
+    it('returns everything when both bounds are null', () => {
+      const features = [march, june];
+      expect(filterByDateRange(features, null, null)).toEqual(features);
     });
 
-    it('supports an open-ended from or to bound', () => {
-      expect(ids(filterByDateRange(photos, '2024-01-10T00:00:00', null))).toEqual([
-        jan15.id,
-        jan31Late.id,
-      ]);
-      expect(ids(filterByDateRange(photos, null, '2024-01-10T00:00:00'))).toEqual([jan1.id]);
+    it('applies the lower bound', () => {
+      expect(ids(filterByDateRange([march, june], '2024-05-01', null))).toEqual([june.id]);
     });
 
-    it('excludes null created_at when a bound is set', () => {
-      expect(ids(filterByDateRange(photos, '2000-01-01T00:00:00', null))).not.toContain(noDate.id);
-      expect(ids(filterByDateRange(photos, null, '2100-01-01T00:00:00'))).not.toContain(noDate.id);
+    it('applies the upper bound', () => {
+      expect(ids(filterByDateRange([march, june], null, '2024-05-01'))).toEqual([march.id]);
     });
 
-    it('returns the input as-is (including null created_at) when no bound is set', () => {
-      const result = filterByDateRange(photos, null, null);
-      expect(result).toBe(photos);
-      expect(ids(result)).toContain(noDate.id);
+    it('treats a bare date as the whole local day', () => {
+      const sameDay = makeFeature({ recorded_at: '2024-03-15T23:30:00' });
+
+      expect(ids(filterByDateRange([sameDay], '2024-03-15', '2024-03-15'))).toEqual([sameDay.id]);
     });
 
-    it('treats a date-only to bound as covering the whole day', () => {
-      expect(ids(filterByDateRange(photos, null, '2024-01-31'))).toEqual([
-        jan1.id,
-        jan15.id,
-        jan31Late.id,
-      ]);
-      expect(ids(filterByDateRange(photos, null, '2024-01-30'))).toEqual([jan1.id, jan15.id]);
+    it('falls back to the creation time when nothing was recorded', () => {
+      const noRecordedAt = makeFeature({
+        recorded_at: null,
+        created_at: '2024-06-20T08:00:00',
+      });
+
+      expect(ids(filterByDateRange([noRecordedAt], '2024-06-01', null))).toEqual([noRecordedAt.id]);
+      expect(filterByDateRange([noRecordedAt], null, '2024-06-01')).toEqual([]);
+    });
+
+    it('drops features whose timestamps cannot be parsed', () => {
+      const broken = makeFeature({ recorded_at: 'not a date', created_at: 'also not a date' });
+
+      expect(filterByDateRange([broken], '2024-01-01', null)).toEqual([]);
     });
   });
 
   describe('applyFilters', () => {
-    it('combines category, date range and text filters', () => {
-      const match = makePhoto({
-        category_id: 1,
-        created_at: '2024-05-10T09:00:00',
-        title: 'Tavaszi erdő',
-      });
-      const wrongCategory = makePhoto({
+    it('combines every criterion', () => {
+      const match = makeFeature({
+        geometry_type: 'polygon',
+        name: 'Quarry floor',
         category_id: 2,
-        created_at: '2024-05-10T09:00:00',
-        title: 'Tavaszi erdő',
+        recorded_at: '2024-06-15T10:00:00',
+        vertices: [vertex(0, 0), vertex(0, 1), vertex(1, 1)],
       });
-      const wrongDate = makePhoto({
-        category_id: 1,
-        created_at: '2023-05-10T09:00:00',
-        title: 'Tavaszi erdő',
+      const wrongType = makeFeature({
+        geometry_type: 'point',
+        name: 'Quarry floor',
+        category_id: 2,
+        recorded_at: '2024-06-15T10:00:00',
       });
-      const wrongText = makePhoto({
-        category_id: 1,
-        created_at: '2024-05-10T09:00:00',
-        title: 'Téli tó',
+      const wrongClass = makeFeature({
+        geometry_type: 'polygon',
+        name: 'Quarry floor',
+        category_id: 9,
+        recorded_at: '2024-06-15T10:00:00',
+      });
+      const wrongDate = makeFeature({
+        geometry_type: 'polygon',
+        name: 'Quarry floor',
+        category_id: 2,
+        recorded_at: '2023-06-15T10:00:00',
+      });
+      const wrongName = makeFeature({
+        geometry_type: 'polygon',
+        name: 'Spring',
+        category_id: 2,
+        recorded_at: '2024-06-15T10:00:00',
       });
 
-      const result = applyFilters([match, wrongCategory, wrongDate, wrongText], {
-        query: 'erdő',
-        categoryId: 1,
+      const result = applyFilters([match, wrongType, wrongClass, wrongDate, wrongName], {
+        query: 'quarry',
+        categoryId: 2,
+        geometryType: 'polygon',
         dateFrom: '2024-01-01',
         dateTo: '2024-12-31',
       });
+
       expect(ids(result)).toEqual([match.id]);
     });
-  });
 
-  it('does not mutate its inputs', () => {
-    const photos = [
-      makePhoto({ title: 'B', category_id: 1, created_at: '2024-02-01T00:00:00', tags: [] }),
-      makePhoto({ title: 'A', category_id: 2, created_at: null }),
-    ];
-    const snapshot = JSON.parse(JSON.stringify(photos));
+    it('does not mutate its input', () => {
+      const features = [makeFeature({ name: 'Outcrop', category_id: 1 })];
+      const snapshot = JSON.stringify(features);
 
-    filterByText(photos, 'a');
-    filterByCategory(photos, 1);
-    filterByDateRange(photos, '2024-01-01', '2024-12-31');
-    applyFilters(photos, { query: 'b', categoryId: 1, dateFrom: null, dateTo: '2024-12-31' });
+      applyFilters(features, {
+        query: 'outcrop',
+        categoryId: 1,
+        geometryType: null,
+        dateFrom: null,
+        dateTo: null,
+      });
 
-    expect(photos).toEqual(snapshot);
+      expect(JSON.stringify(features)).toBe(snapshot);
+    });
   });
 });

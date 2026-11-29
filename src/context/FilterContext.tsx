@@ -1,12 +1,14 @@
-// FilterContext – szűrési állapot kezelése (tagek, kategória, dátum, geo)
+// FilterContext – filter state shared by the map and the list.
 
 import { createContext, useCallback, useContext, useMemo, useReducer } from 'react';
 
+import { GeometryType } from '@/constants/geometry';
 import { Coordinate } from '@/services/geoService';
 
 export interface FilterState {
   query: string;
   categoryId: number | null;
+  geometryType: GeometryType | null;
   dateFrom: string | null;
   dateTo: string | null;
   radiusCenter: Coordinate | null;
@@ -17,6 +19,7 @@ export interface FilterState {
 export type FilterAction =
   | { type: 'SET_QUERY'; query: string }
   | { type: 'SET_CATEGORY'; categoryId: number | null }
+  | { type: 'SET_GEOMETRY_TYPE'; geometryType: GeometryType | null }
   | { type: 'SET_DATE_RANGE'; dateFrom: string | null; dateTo: string | null }
   | { type: 'SET_RADIUS'; center: Coordinate | null; meters: number | null }
   | { type: 'SET_POLYGON'; polygon: Coordinate[] | null }
@@ -25,6 +28,7 @@ export type FilterAction =
 const initialState: FilterState = {
   query: '',
   categoryId: null,
+  geometryType: null,
   dateFrom: null,
   dateTo: null,
   radiusCenter: null,
@@ -39,6 +43,9 @@ export function filterReducer(state: FilterState, action: FilterAction): FilterS
 
     case 'SET_CATEGORY':
       return { ...state, categoryId: action.categoryId };
+
+    case 'SET_GEOMETRY_TYPE':
+      return { ...state, geometryType: action.geometryType };
 
     case 'SET_DATE_RANGE':
       return { ...state, dateFrom: action.dateFrom, dateTo: action.dateTo };
@@ -60,16 +67,16 @@ export function filterReducer(state: FilterState, action: FilterAction): FilterS
 interface FilterContextValue extends FilterState {
   setQuery: (_query: string) => void;
   setCategory: (_categoryId: number | null) => void;
+  setGeometryType: (_geometryType: GeometryType | null) => void;
   setDateRange: (_from: string | null, _to: string | null) => void;
   setRadius: (_center: Coordinate | null, _meters: number | null) => void;
   setPolygon: (_polygon: Coordinate[] | null) => void;
   clearFilters: () => void;
-  /** Igaz, ha legalább egy szűrő aktív */
+  /** True when at least one filter is active. */
   isFiltering: boolean;
 }
 
 const FilterContext = createContext<FilterContextValue | null>(null);
-
 
 export function FilterProvider({ children }: { children: React.ReactNode }) {
   const [state, dispatch] = useReducer(filterReducer, initialState);
@@ -80,6 +87,10 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
 
   const setCategory = useCallback((categoryId: number | null) => {
     dispatch({ type: 'SET_CATEGORY', categoryId });
+  }, []);
+
+  const setGeometryType = useCallback((geometryType: GeometryType | null) => {
+    dispatch({ type: 'SET_GEOMETRY_TYPE', geometryType });
   }, []);
 
   const setDateRange = useCallback((from: string | null, to: string | null) => {
@@ -101,6 +112,7 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
   const isFiltering =
     state.query.trim() !== '' ||
     state.categoryId !== null ||
+    state.geometryType !== null ||
     state.dateFrom !== null ||
     state.dateTo !== null ||
     state.radiusCenter !== null ||
@@ -112,13 +124,24 @@ export function FilterProvider({ children }: { children: React.ReactNode }) {
       ...state,
       setQuery,
       setCategory,
+      setGeometryType,
       setDateRange,
       setRadius,
       setPolygon,
       clearFilters,
       isFiltering,
     }),
-    [state, setQuery, setCategory, setDateRange, setRadius, setPolygon, clearFilters, isFiltering],
+    [
+      state,
+      setQuery,
+      setCategory,
+      setGeometryType,
+      setDateRange,
+      setRadius,
+      setPolygon,
+      clearFilters,
+      isFiltering,
+    ],
   );
 
   return <FilterContext.Provider value={value}>{children}</FilterContext.Provider>;

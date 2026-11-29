@@ -1,43 +1,30 @@
-// geoService unit tesztek – haversineDistance, filterByRadius, isPointInPolygon, filterByPolygon
+// geoService unit tests – distances, geodesic measurements and spatial filters
 
-import { Photo } from '@/db/types';
 import {
+  boundsOf,
+  centroid,
   Coordinate,
+  featureArea,
+  featureLength,
   filterByPolygon,
   filterByRadius,
   haversineDistance,
   isPointInPolygon,
+  polygonArea,
+  polygonPerimeter,
+  polylineLength,
+  representativePoint,
 } from '@/services/geoService';
 
-let nextId = 1;
-
-function makePhoto(overrides: Partial<Photo> = {}): Photo {
-  return {
-    id: nextId++,
-    uri: 'file:///photo.jpg',
-    title: null,
-    description: null,
-    created_at: null,
-    latitude: null,
-    longitude: null,
-    bearing: null,
-    width: null,
-    height: null,
-    aperture: null,
-    shutter_speed: null,
-    iso: null,
-    category_id: null,
-    added_at: '2024-01-01T00:00:00',
-    ...overrides,
-  };
-}
-
-const ids = (photos: Photo[]) => photos.map(p => p.id);
+import { ids, makeFeature, resetIds, vertex } from './support/featureFixtures';
 
 const BUDAPEST: Coordinate = { latitude: 47.4979, longitude: 19.0402 };
 const VIENNA: Coordinate = { latitude: 48.2082, longitude: 16.3738 };
 
-// Négyzet: lat 0..2, lon 0..2
+/** One degree of latitude in metres on the sphere used by geoService. */
+const DEGREE_M = (6371000 * Math.PI) / 180;
+
+// Square: lat 0..2, lon 0..2
 const SQUARE: Coordinate[] = [
   { latitude: 0, longitude: 0 },
   { latitude: 0, longitude: 2 },
@@ -45,7 +32,7 @@ const SQUARE: Coordinate[] = [
   { latitude: 2, longitude: 0 },
 ];
 
-// L alakú konkáv poligon: a bevágás a lat 1..3 / lon 1..3 tartomány
+// Concave L shape; the notch is the lat 1..3 / lon 1..3 quadrant
 const L_SHAPE: Coordinate[] = [
   { latitude: 0, longitude: 0 },
   { latitude: 0, longitude: 3 },
@@ -55,9 +42,11 @@ const L_SHAPE: Coordinate[] = [
   { latitude: 3, longitude: 0 },
 ];
 
+beforeEach(resetIds);
+
 describe('geoService', () => {
   describe('haversineDistance', () => {
-    it('azonos pontok távolsága nulla', () => {
+    it('is zero between identical points', () => {
       expect(
         haversineDistance(
           BUDAPEST.latitude,
@@ -68,7 +57,7 @@ describe('geoService', () => {
       ).toBeCloseTo(0, 6);
     });
 
-    it('Budapest–Bécs távolság kb. 214 km (1% tűréssel)', () => {
+    it('matches the known Budapest–Vienna distance within 1%', () => {
       const expected = 214000;
       const actual = haversineDistance(
         BUDAPEST.latitude,
@@ -79,7 +68,7 @@ describe('geoService', () => {
       expect(Math.abs(actual - expected)).toBeLessThanOrEqual(expected * 0.01);
     });
 
-    it('szimmetrikus: a→b megegyezik b→a-val', () => {
+    it('is symmetric', () => {
       const ab = haversineDistance(
         BUDAPEST.latitude,
         BUDAPEST.longitude,
@@ -95,74 +84,165 @@ describe('geoService', () => {
       expect(ab).toBeCloseTo(ba, 6);
     });
 
-    it('negatív koordinátákkal is helyes (déli/nyugati félteke)', () => {
-      // Rio de Janeiro – Buenos Aires, kb. 1968 km
+    it('handles negative coordinates', () => {
+      // Rio de Janeiro – Buenos Aires, about 1968 km
       const actual = haversineDistance(-22.9068, -43.1729, -34.6037, -58.3816);
       expect(actual).toBeGreaterThan(1900000);
       expect(actual).toBeLessThan(2050000);
     });
   });
 
-  describe('filterByRadius', () => {
-    it('a körön belüli képet megtartja, a kívülit kizárja', () => {
-      const inside = makePhoto({ latitude: 47.498, longitude: 19.041 });
-      const outside = makePhoto({
-        latitude: VIENNA.latitude,
-        longitude: VIENNA.longitude,
-      });
-
-      const result = filterByRadius([inside, outside], BUDAPEST, 1000);
-
-      expect(ids(result)).toEqual([inside.id]);
+  describe('polylineLength', () => {
+    it('is zero for fewer than two vertices', () => {
+      expect(polylineLength([])).toBe(0);
+      expect(polylineLength([BUDAPEST])).toBe(0);
     });
 
-    it('a pontosan a határon lévő kép bent van', () => {
-      const photo = makePhoto({ latitude: 47.5079, longitude: 19.0402 });
-      const exactRadius = haversineDistance(
-        BUDAPEST.latitude,
-        BUDAPEST.longitude,
-        photo.latitude!,
-        photo.longitude!,
-      );
-
-      const result = filterByRadius([photo], BUDAPEST, exactRadius);
-
-      expect(ids(result)).toEqual([photo.id]);
+    it('measures a single segment along a meridian', () => {
+      const length = polylineLength([
+        { latitude: 0, longitude: 0 },
+        { latitude: 0.01, longitude: 0 },
+      ]);
+      expect(length).toBeCloseTo(DEGREE_M * 0.01, 3);
     });
 
-    it('a koordináta nélküli képeket kizárja', () => {
-      const noLat = makePhoto({ latitude: null, longitude: 19.0402 });
-      const noLon = makePhoto({ latitude: 47.4979, longitude: null });
-      const neither = makePhoto();
-
-      const result = filterByRadius([noLat, noLon, neither], BUDAPEST, 100000);
-
-      expect(result).toEqual([]);
-    });
-
-    it('nem módosítja a bemenetet', () => {
-      const photos = [
-        makePhoto({ latitude: 47.498, longitude: 19.041 }),
-        makePhoto({ latitude: VIENNA.latitude, longitude: VIENNA.longitude }),
+    it('sums consecutive segments', () => {
+      const vertices: Coordinate[] = [
+        { latitude: 0, longitude: 0 },
+        { latitude: 0.01, longitude: 0 },
+        { latitude: 0.02, longitude: 0 },
       ];
-      const snapshot = JSON.parse(JSON.stringify(photos));
+      expect(polylineLength(vertices)).toBeCloseTo(DEGREE_M * 0.02, 3);
+    });
+  });
 
-      filterByRadius(photos, BUDAPEST, 1000);
+  describe('polygonPerimeter', () => {
+    it('adds the closing segment that polylineLength omits', () => {
+      const triangle: Coordinate[] = [
+        { latitude: 0, longitude: 0 },
+        { latitude: 0, longitude: 0.01 },
+        { latitude: 0.01, longitude: 0 },
+      ];
 
-      expect(photos).toEqual(snapshot);
+      expect(polygonPerimeter(triangle)).toBeGreaterThan(polylineLength(triangle));
+    });
+  });
+
+  describe('polygonArea', () => {
+    it('is zero for fewer than three vertices', () => {
+      expect(polygonArea([])).toBe(0);
+      expect(polygonArea([SQUARE[0], SQUARE[1]])).toBe(0);
+    });
+
+    it('measures a small square at the equator within 1%', () => {
+      const side = 0.01;
+      const square: Coordinate[] = [
+        { latitude: 0, longitude: 0 },
+        { latitude: 0, longitude: side },
+        { latitude: side, longitude: side },
+        { latitude: side, longitude: 0 },
+      ];
+
+      const expected = (DEGREE_M * side) ** 2;
+      expect(Math.abs(polygonArea(square) - expected)).toBeLessThanOrEqual(expected * 0.01);
+    });
+
+    it('does not depend on winding order', () => {
+      expect(polygonArea(SQUARE)).toBeCloseTo(polygonArea([...SQUARE].reverse()), 6);
+    });
+
+    it('shrinks with latitude for the same degree span', () => {
+      const box = (latitude: number): Coordinate[] => [
+        { latitude, longitude: 0 },
+        { latitude, longitude: 0.1 },
+        { latitude: latitude + 0.1, longitude: 0.1 },
+        { latitude: latitude + 0.1, longitude: 0 },
+      ];
+
+      expect(polygonArea(box(60))).toBeLessThan(polygonArea(box(0)));
+    });
+  });
+
+  describe('centroid', () => {
+    it('is null for an empty geometry', () => {
+      expect(centroid([])).toBeNull();
+    });
+
+    it('averages the vertices', () => {
+      expect(centroid(SQUARE)).toEqual({ latitude: 1, longitude: 1 });
+    });
+  });
+
+  describe('boundsOf', () => {
+    it('is null for an empty geometry', () => {
+      expect(boundsOf([])).toBeNull();
+    });
+
+    it('spans every vertex', () => {
+      expect(boundsOf(L_SHAPE)).toEqual({
+        minLatitude: 0,
+        maxLatitude: 3,
+        minLongitude: 0,
+        maxLongitude: 3,
+      });
+    });
+  });
+
+  describe('representativePoint', () => {
+    it('is the vertex itself for a point feature', () => {
+      const feature = makeFeature({ geometry_type: 'point', vertices: [vertex(47.5, 19.05)] });
+      expect(representativePoint(feature)).toEqual({ latitude: 47.5, longitude: 19.05 });
+    });
+
+    it('is the centroid for a polygon feature', () => {
+      const feature = makeFeature({
+        geometry_type: 'polygon',
+        vertices: SQUARE.map(point => vertex(point.latitude, point.longitude)),
+      });
+      expect(representativePoint(feature)).toEqual({ latitude: 1, longitude: 1 });
+    });
+
+    it('is null when the geometry has no vertices', () => {
+      expect(representativePoint(makeFeature())).toBeNull();
+    });
+  });
+
+  describe('featureLength and featureArea', () => {
+    it('report zero for a point', () => {
+      const point = makeFeature({ geometry_type: 'point', vertices: [vertex(0, 0)] });
+      expect(featureLength(point)).toBe(0);
+      expect(featureArea(point)).toBe(0);
+    });
+
+    it('report length but no area for a line', () => {
+      const line = makeFeature({
+        geometry_type: 'line',
+        vertices: [vertex(0, 0), vertex(0.01, 0)],
+      });
+      expect(featureLength(line)).toBeCloseTo(DEGREE_M * 0.01, 3);
+      expect(featureArea(line)).toBe(0);
+    });
+
+    it('report perimeter and area for a polygon', () => {
+      const polygon = makeFeature({
+        geometry_type: 'polygon',
+        vertices: SQUARE.map(point => vertex(point.latitude, point.longitude)),
+      });
+      expect(featureLength(polygon)).toBeCloseTo(polygonPerimeter(SQUARE), 6);
+      expect(featureArea(polygon)).toBeCloseTo(polygonArea(SQUARE), 6);
     });
   });
 
   describe('isPointInPolygon', () => {
-    it('a négyzeten belüli pont bent van', () => {
+    it('accepts a point inside the square', () => {
       expect(isPointInPolygon({ latitude: 1, longitude: 1 }, SQUARE)).toBe(true);
     });
 
-    it('a négyzeten kívüli pont kint van', () => {
+    it('rejects a point outside the square', () => {
       expect(isPointInPolygon({ latitude: 5, longitude: 5 }, SQUARE)).toBe(false);
     });
 
-    it('háromnál kevesebb csúcs esetén false', () => {
+    it('rejects everything for fewer than three vertices', () => {
       expect(isPointInPolygon({ latitude: 1, longitude: 1 }, [])).toBe(false);
       expect(isPointInPolygon({ latitude: 1, longitude: 1 }, [{ latitude: 0, longitude: 0 }])).toBe(
         false,
@@ -175,47 +255,98 @@ describe('geoService', () => {
       ).toBe(false);
     });
 
-    it('a csúcsra eső pont bent van', () => {
+    it('counts a point on a vertex as inside', () => {
       expect(isPointInPolygon({ latitude: 0, longitude: 0 }, SQUARE)).toBe(true);
       expect(isPointInPolygon({ latitude: 2, longitude: 2 }, SQUARE)).toBe(true);
     });
 
-    it('az élre eső pont bent van', () => {
+    it('counts a point on an edge as inside', () => {
       expect(isPointInPolygon({ latitude: 0, longitude: 1 }, SQUARE)).toBe(true);
       expect(isPointInPolygon({ latitude: 1, longitude: 2 }, SQUARE)).toBe(true);
     });
 
-    it('konkáv (L alakú) poligon: a bevágásban kint, a száron bent', () => {
+    it('respects a concave notch', () => {
       expect(isPointInPolygon({ latitude: 2, longitude: 2 }, L_SHAPE)).toBe(false);
       expect(isPointInPolygon({ latitude: 2.5, longitude: 0.5 }, L_SHAPE)).toBe(true);
       expect(isPointInPolygon({ latitude: 0.5, longitude: 2.5 }, L_SHAPE)).toBe(true);
     });
   });
 
+  describe('filterByRadius', () => {
+    it('keeps the feature inside the circle and drops the one outside', () => {
+      const inside = makeFeature({ vertices: [vertex(47.498, 19.041)] });
+      const outside = makeFeature({ vertices: [vertex(VIENNA.latitude, VIENNA.longitude)] });
+
+      expect(ids(filterByRadius([inside, outside], BUDAPEST, 1000))).toEqual([inside.id]);
+    });
+
+    it('keeps a feature exactly on the boundary', () => {
+      const feature = makeFeature({ vertices: [vertex(47.5079, 19.0402)] });
+      const exactRadius = haversineDistance(
+        BUDAPEST.latitude,
+        BUDAPEST.longitude,
+        47.5079,
+        19.0402,
+      );
+
+      expect(ids(filterByRadius([feature], BUDAPEST, exactRadius))).toEqual([feature.id]);
+    });
+
+    it('keeps a line that only reaches into the circle with one vertex', () => {
+      const line = makeFeature({
+        geometry_type: 'line',
+        // Starts far away, ends next to the centre
+        vertices: [vertex(VIENNA.latitude, VIENNA.longitude), vertex(47.498, 19.041)],
+      });
+
+      expect(ids(filterByRadius([line], BUDAPEST, 1000))).toEqual([line.id]);
+    });
+
+    it('drops features without geometry', () => {
+      expect(filterByRadius([makeFeature()], BUDAPEST, 100000)).toEqual([]);
+    });
+
+    it('does not mutate its input', () => {
+      const features = [
+        makeFeature({ vertices: [vertex(47.498, 19.041)] }),
+        makeFeature({ vertices: [vertex(VIENNA.latitude, VIENNA.longitude)] }),
+      ];
+      const snapshot = JSON.stringify(features);
+
+      filterByRadius(features, BUDAPEST, 1000);
+
+      expect(JSON.stringify(features)).toBe(snapshot);
+    });
+  });
+
   describe('filterByPolygon', () => {
-    it('a poligonon belüli képeket tartja meg', () => {
-      const inside = makePhoto({ latitude: 1, longitude: 1 });
-      const outside = makePhoto({ latitude: 5, longitude: 5 });
+    it('keeps features with a vertex inside the ring', () => {
+      const inside = makeFeature({ vertices: [vertex(1, 1)] });
+      const outside = makeFeature({ vertices: [vertex(5, 5)] });
 
-      const result = filterByPolygon([inside, outside], SQUARE);
-
-      expect(ids(result)).toEqual([inside.id]);
+      expect(ids(filterByPolygon([inside, outside], SQUARE))).toEqual([inside.id]);
     });
 
-    it('a koordináta nélküli képeket kizárja', () => {
-      const noLat = makePhoto({ latitude: null, longitude: 1 });
-      const noLon = makePhoto({ latitude: 1, longitude: null });
+    it('keeps a polygon that only overlaps with one vertex', () => {
+      const overlapping = makeFeature({
+        geometry_type: 'polygon',
+        vertices: [vertex(1.5, 1.5), vertex(5, 5), vertex(5, 1.5)],
+      });
 
-      expect(filterByPolygon([noLat, noLon], SQUARE)).toEqual([]);
+      expect(ids(filterByPolygon([overlapping], SQUARE))).toEqual([overlapping.id]);
     });
 
-    it('háromnál kevesebb csúcs esetén üres eredmény', () => {
-      const photo = makePhoto({ latitude: 1, longitude: 1 });
+    it('drops features without geometry', () => {
+      expect(filterByPolygon([makeFeature()], SQUARE)).toEqual([]);
+    });
 
-      expect(filterByPolygon([photo], [])).toEqual([]);
+    it('returns nothing for a ring with fewer than three vertices', () => {
+      const feature = makeFeature({ vertices: [vertex(1, 1)] });
+
+      expect(filterByPolygon([feature], [])).toEqual([]);
       expect(
         filterByPolygon(
-          [photo],
+          [feature],
           [
             { latitude: 0, longitude: 0 },
             { latitude: 2, longitude: 2 },
@@ -224,16 +355,16 @@ describe('geoService', () => {
       ).toEqual([]);
     });
 
-    it('nem módosítja a bemenetet', () => {
-      const photos = [
-        makePhoto({ latitude: 1, longitude: 1 }),
-        makePhoto({ latitude: 5, longitude: 5 }),
+    it('does not mutate its input', () => {
+      const features = [
+        makeFeature({ vertices: [vertex(1, 1)] }),
+        makeFeature({ vertices: [vertex(5, 5)] }),
       ];
-      const snapshot = JSON.parse(JSON.stringify(photos));
+      const snapshot = JSON.stringify(features);
 
-      filterByPolygon(photos, SQUARE);
+      filterByPolygon(features, SQUARE);
 
-      expect(photos).toEqual(snapshot);
+      expect(JSON.stringify(features)).toBe(snapshot);
     });
   });
 });

@@ -1,21 +1,23 @@
-// useFilters – FilterContext elérése és szűrési műveletek
+// useFilters – joins the filter state with the loaded features.
 
 import { useMemo } from 'react';
 
 import { useFilterContext } from '@/context/FilterContext';
-import { Photo } from '@/db/types';
-import { usePhotos } from '@/hooks/usePhotos';
+import { Feature } from '@/db/types';
+import { useFeatures } from '@/hooks/useFeatures';
 import { applyFilters } from '@/services/filterService';
 import { filterByPolygon, filterByRadius } from '@/services/geoService';
 
-
 export function useFilters() {
   const filters = useFilterContext();
-  const { photos, loading, failed } = usePhotos();
-  const { query, categoryId, dateFrom, dateTo, radiusCenter, radiusMeters, polygon } = filters;
+  const { features, loading, failed } = useFeatures();
+  const { query, categoryId, geometryType, dateFrom, dateTo, radiusCenter, radiusMeters, polygon } =
+    filters;
 
-  const filteredPhotos = useMemo<Photo[]>(() => {
-    let result = applyFilters(photos, { query, categoryId, dateFrom, dateTo });
+  // Attribute filters run before the spatial ones, which are the expensive
+  // part: fewer features reach the per-vertex geometry tests.
+  const filteredFeatures = useMemo<Feature[]>(() => {
+    let result = applyFilters(features, { query, categoryId, geometryType, dateFrom, dateTo });
 
     if (radiusCenter !== null && radiusMeters !== null) {
       result = filterByRadius(result, radiusCenter, radiusMeters);
@@ -26,7 +28,17 @@ export function useFilters() {
     }
 
     return result;
-  }, [photos, query, categoryId, dateFrom, dateTo, radiusCenter, radiusMeters, polygon]);
+  }, [
+    features,
+    query,
+    categoryId,
+    geometryType,
+    dateFrom,
+    dateTo,
+    radiusCenter,
+    radiusMeters,
+    polygon,
+  ]);
 
-  return { ...filters, filteredPhotos, loading, failed };
+  return { ...filters, filteredFeatures, loading, failed };
 }

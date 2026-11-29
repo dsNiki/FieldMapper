@@ -1,7 +1,4 @@
-// FilterPanel – alulról felugró szűrőpanel (kategória + dátum intervallum + rádiusz)
-
 import { router } from 'expo-router';
-import { useEffect, useRef, useState } from 'react';
 import {
   Modal,
   Pressable,
@@ -14,12 +11,13 @@ import {
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { ThemedText } from '@/components/themed-text';
+import { GEOMETRY_COLORS, GEOMETRY_LABELS, GEOMETRY_TYPES } from '@/constants/geometry';
 import { Colors, Spacing } from '@/constants/theme';
 import { useAreaPick } from '@/context/AreaPickContext';
 import { useLocationPick } from '@/context/LocationPickContext';
-import { getAllCategories } from '@/db/categoryRepository';
-import { Category } from '@/db/types';
+import { useCategories } from '@/hooks/useCategories';
 import { useFilters } from '@/hooks/useFilters';
+import { formatCoordinate } from '@/utils/formatGeometry';
 
 const DEFAULT_RADIUS_M = 500;
 
@@ -30,6 +28,7 @@ const RADIUS_PRESETS: { meters: number; label: string }[] = [
   { meters: 5000, label: '5 km' },
 ];
 
+/** Bottom sheet holding every filter applied to the map and the list. */
 export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: () => void }) {
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme === 'unspecified' ? 'light' : colorScheme];
@@ -38,6 +37,8 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
   const {
     categoryId,
     setCategory,
+    geometryType,
+    setGeometryType,
     dateFrom,
     dateTo,
     setDateRange,
@@ -48,57 +49,28 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
     setPolygon,
     clearFilters,
     isFiltering,
-    filteredPhotos,
+    filteredFeatures,
   } = useFilters();
 
+  const { categories } = useCategories();
   const { setRequest } = useLocationPick();
   const { setRequest: setAreaRequest } = useAreaPick();
 
-  const [categories, setCategories] = useState<Category[]>([]);
-  const categoriesLoaded = useRef(false);
-
-  useEffect(() => {
-    if (!visible || categoriesLoaded.current) return;
-
-    let active = true;
-    categoriesLoaded.current = true;
-
-    getAllCategories()
-      .then(rows => {
-        if (active) setCategories(rows);
-      })
-      .catch(() => {
-        // Hibát elnyelünk – üres listával működik tovább a panel
-        if (active) setCategories([]);
-      });
-
-    return () => {
-      active = false;
-    };
-  }, [visible]);
-
-  function handleCategoryPress(id: number) {
-    setCategory(categoryId === id ? null : id);
-  }
-
-  function openMapPicker() {
+  function openCenterPicker() {
     onClose();
 
     setRequest({
       initial: radiusCenter,
       onPicked: coordinate => setRadius(coordinate, radiusMeters ?? DEFAULT_RADIUS_M),
     });
-    router.push('/photo/pick-location');
+    router.push('/pick/location');
   }
 
   function openAreaPicker() {
     onClose();
 
-    setAreaRequest({
-      initial: polygon,
-      onPicked: setPolygon,
-    });
-    router.push('/photo/pick-area');
+    setAreaRequest({ initial: polygon, onPicked: setPolygon });
+    router.push('/pick/area');
   }
 
   const inputStyle = [
@@ -115,15 +87,14 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
       onRequestClose={onClose}
     >
       <View style={styles.root}>
-        {/* Backdrop – a felső üres rész, megnyomva bezár */}
+        {/* Backdrop – tapping the empty area above the sheet closes it */}
         <Pressable
           style={styles.backdrop}
           onPress={onClose}
           accessibilityRole="button"
-          accessibilityLabel="Bezárás"
+          accessibilityLabel="Close"
         />
 
-        {/* Alulról felugró kártya */}
         <View
           style={[
             styles.sheet,
@@ -136,7 +107,7 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
             <ThemedText type="default" themeColor="textSecondary">
               Filters
             </ThemedText>
-            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Bezárás">
+            <Pressable onPress={onClose} accessibilityRole="button" accessibilityLabel="Close">
               <ThemedText type="default" style={styles.closeButton}>
                 ✕ Close
               </ThemedText>
@@ -147,13 +118,50 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
             contentContainerStyle={styles.scrollContent}
             keyboardShouldPersistTaps="handled"
           >
-            {/* Kategória szűrő – chipek */}
+            {/* Geometry type */}
             <ThemedText type="small" themeColor="textSecondary">
-              Category
+              Geometry type
+            </ThemedText>
+            <View style={styles.chipRow}>
+              {GEOMETRY_TYPES.map(type => {
+                const selected = geometryType === type;
+
+                return (
+                  <Pressable
+                    key={type}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      {
+                        backgroundColor: selected
+                          ? GEOMETRY_COLORS[type]
+                          : colors.backgroundElement,
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                    onPress={() => setGeometryType(selected ? null : type)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${GEOMETRY_LABELS[type]} filter`}
+                    accessibilityState={{ selected }}
+                  >
+                    <ThemedText
+                      type="small"
+                      style={selected ? styles.chipLabelSelected : undefined}
+                    >
+                      {GEOMETRY_LABELS[type]}
+                    </ThemedText>
+                  </Pressable>
+                );
+              })}
+            </View>
+
+            {/* Feature class */}
+            <ThemedText type="small" themeColor="textSecondary">
+              Feature class
             </ThemedText>
             <View style={styles.chipRow}>
               {categories.map(category => {
                 const selected = categoryId === category.id;
+
                 return (
                   <Pressable
                     key={category.id}
@@ -166,9 +174,9 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
                       },
                       pressed && styles.pressed,
                     ]}
-                    onPress={() => handleCategoryPress(category.id)}
+                    onPress={() => setCategory(selected ? null : category.id)}
                     accessibilityRole="button"
-                    accessibilityLabel={category.name}
+                    accessibilityLabel={`${category.name} filter`}
                     accessibilityState={{ selected }}
                   >
                     <ThemedText type="small">{category.name}</ThemedText>
@@ -177,151 +185,137 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
               })}
             </View>
 
-            {/* Dátum intervallum – egy későbbi issue-ban natív dátumválasztó lesz helyette */}
+            {/* Recorded between */}
             <ThemedText type="small" themeColor="textSecondary">
-              Date range
+              Recorded between
             </ThemedText>
             <View style={styles.dateRow}>
-              <View style={styles.dateField}>
-                <ThemedText type="small" themeColor="textSecondary">
-                  From
-                </ThemedText>
-                <TextInput
-                  style={inputStyle}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.textSecondary}
-                  value={dateFrom ?? ''}
-                  onChangeText={text => setDateRange(text || null, dateTo)}
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  accessibilityLabel="Dátum ettől"
-                />
-              </View>
-              <View style={styles.dateField}>
-                <ThemedText type="small" themeColor="textSecondary">
-                  To
-                </ThemedText>
-                <TextInput
-                  style={inputStyle}
-                  placeholder="YYYY-MM-DD"
-                  placeholderTextColor={colors.textSecondary}
-                  value={dateTo ?? ''}
-                  onChangeText={text => setDateRange(dateFrom, text || null)}
-                  autoCorrect={false}
-                  autoCapitalize="none"
-                  accessibilityLabel="Dátum eddig"
-                />
-              </View>
+              <TextInput
+                style={[...inputStyle, styles.dateInput]}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textSecondary}
+                value={dateFrom ?? ''}
+                onChangeText={text => setDateRange(text.trim() ? text : null, dateTo)}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="From date"
+              />
+              <ThemedText type="small" themeColor="textSecondary">
+                —
+              </ThemedText>
+              <TextInput
+                style={[...inputStyle, styles.dateInput]}
+                placeholder="YYYY-MM-DD"
+                placeholderTextColor={colors.textSecondary}
+                value={dateTo ?? ''}
+                onChangeText={text => setDateRange(dateFrom, text.trim() ? text : null)}
+                autoCapitalize="none"
+                autoCorrect={false}
+                accessibilityLabel="To date"
+              />
             </View>
 
-            {/* Helyszín – középpont a térképes pontválasztóval, rádiusz chipekkel */}
+            {/* Distance from a point */}
             <ThemedText type="small" themeColor="textSecondary">
-              Location
+              Within distance of
             </ThemedText>
 
-            {radiusCenter ? (
-              <ThemedText type="small">
-                {radiusCenter.latitude.toFixed(5)}, {radiusCenter.longitude.toFixed(5)}
-              </ThemedText>
-            ) : (
-              <ThemedText type="small" themeColor="textSecondary">
-                No center selected yet
-              </ThemedText>
-            )}
+            <ThemedText type="small">
+              {radiusCenter ? formatCoordinate(radiusCenter) : 'No centre selected'}
+            </ThemedText>
 
-            <Pressable
-              onPress={openMapPicker}
-              accessibilityRole="button"
-              accessibilityLabel="Középpont kijelölése térképen"
-            >
-              <ThemedText type="small" style={styles.pickOnMapLabel}>
-                Pick center on map
-              </ThemedText>
-            </Pressable>
+            <View style={styles.chipRow}>
+              {RADIUS_PRESETS.map(preset => {
+                const selected = radiusMeters === preset.meters;
 
-            {/* Rádiusz csak középponttal együtt értelmes */}
-            {radiusCenter !== null && (
-              <>
-                <View style={styles.chipRow}>
-                  {RADIUS_PRESETS.map(preset => {
-                    const selected = radiusMeters === preset.meters;
-                    return (
-                      <Pressable
-                        key={preset.meters}
-                        style={({ pressed }) => [
-                          styles.chip,
-                          {
-                            backgroundColor: selected
-                              ? colors.backgroundSelected
-                              : colors.backgroundElement,
-                          },
-                          pressed && styles.pressed,
-                        ]}
-                        onPress={() => setRadius(radiusCenter, preset.meters)}
-                        accessibilityRole="button"
-                        accessibilityLabel={preset.label}
-                        accessibilityState={{ selected }}
-                      >
-                        <ThemedText type="small">{preset.label}</ThemedText>
-                      </Pressable>
-                    );
-                  })}
-                </View>
+                return (
+                  <Pressable
+                    key={preset.meters}
+                    style={({ pressed }) => [
+                      styles.chip,
+                      {
+                        backgroundColor: selected
+                          ? colors.backgroundSelected
+                          : colors.backgroundElement,
+                      },
+                      pressed && styles.pressed,
+                    ]}
+                    onPress={() => setRadius(radiusCenter, selected ? null : preset.meters)}
+                    accessibilityRole="button"
+                    accessibilityLabel={`${preset.label} radius`}
+                    accessibilityState={{ selected }}
+                  >
+                    <ThemedText type="small">{preset.label}</ThemedText>
+                  </Pressable>
+                );
+              })}
+            </View>
 
+            <View style={styles.linkRow}>
+              <Pressable
+                onPress={openCenterPicker}
+                accessibilityRole="button"
+                accessibilityLabel="Pick centre on map"
+              >
+                <ThemedText type="small" style={styles.linkLabel}>
+                  Pick centre on map
+                </ThemedText>
+              </Pressable>
+
+              {radiusCenter !== null && (
                 <Pressable
                   onPress={() => setRadius(null, null)}
                   accessibilityRole="button"
-                  accessibilityLabel="Helyszűrő törlése"
+                  accessibilityLabel="Clear distance filter"
                 >
-                  <ThemedText type="small" style={styles.pickOnMapLabel}>
-                    Clear location
+                  <ThemedText type="small" style={styles.linkLabel}>
+                    Clear
                   </ThemedText>
                 </Pressable>
-              </>
-            )}
+              )}
+            </View>
 
-            {/* Terület – szabadon rajzolt poligon a térképes területválasztóval */}
+            {/* Area of interest */}
             <ThemedText type="small" themeColor="textSecondary">
-              Area
+              Area of interest
             </ThemedText>
 
-            {polygon && polygon.length > 0 ? (
-              <ThemedText type="small">Area with {polygon.length} points</ThemedText>
-            ) : (
-              <ThemedText type="small" themeColor="textSecondary">
-                No area selected yet
-              </ThemedText>
-            )}
+            <ThemedText type="small">
+              {polygon && polygon.length > 0
+                ? `Polygon with ${polygon.length} vertices`
+                : 'No area selected'}
+            </ThemedText>
 
-            <Pressable
-              onPress={openAreaPicker}
-              accessibilityRole="button"
-              accessibilityLabel="Terület kijelölése térképen"
-            >
-              <ThemedText type="small" style={styles.pickOnMapLabel}>
-                Select area on map
-              </ThemedText>
-            </Pressable>
-
-            {polygon !== null && polygon.length > 0 && (
+            <View style={styles.linkRow}>
               <Pressable
-                onPress={() => setPolygon(null)}
+                onPress={openAreaPicker}
                 accessibilityRole="button"
-                accessibilityLabel="Területszűrő törlése"
+                accessibilityLabel="Draw area on map"
               >
-                <ThemedText type="small" style={styles.pickOnMapLabel}>
-                  Clear area
+                <ThemedText type="small" style={styles.linkLabel}>
+                  Draw area on map
                 </ThemedText>
               </Pressable>
-            )}
 
-            {/* Találatok száma */}
+              {polygon !== null && polygon.length > 0 && (
+                <Pressable
+                  onPress={() => setPolygon(null)}
+                  accessibilityRole="button"
+                  accessibilityLabel="Clear area filter"
+                >
+                  <ThemedText type="small" style={styles.linkLabel}>
+                    Clear
+                  </ThemedText>
+                </Pressable>
+              )}
+            </View>
+
             <ThemedText type="small" themeColor="textSecondary">
-              {filteredPhotos.length} photo matches
+              {filteredFeatures.length} matching{' '}
+              {filteredFeatures.length === 1 ? 'feature' : 'features'}
             </ThemedText>
           </ScrollView>
 
-          {/* Alsó gombok */}
           <View style={styles.bottomBar}>
             <Pressable
               style={({ pressed }) => [
@@ -332,7 +326,7 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
               ]}
               onPress={clearFilters}
               accessibilityRole="button"
-              accessibilityLabel="Szűrők törlése"
+              accessibilityLabel="Clear filters"
             >
               <ThemedText type="small" style={styles.bottomButtonLabel}>
                 Clear filters
@@ -347,7 +341,7 @@ export function FilterPanel({ visible, onClose }: { visible: boolean; onClose: (
               ]}
               onPress={onClose}
               accessibilityRole="button"
-              accessibilityLabel="Szűrés kész"
+              accessibilityLabel="Done"
             >
               <ThemedText type="small" style={[styles.bottomButtonLabel, styles.doneButtonLabel]}>
                 Done
@@ -367,89 +361,95 @@ const styles = StyleSheet.create({
   },
   backdrop: {
     flex: 1,
+    backgroundColor: 'rgba(0, 0, 0, 0.35)',
   },
   sheet: {
-    borderTopLeftRadius: Spacing.four,
-    borderTopRightRadius: Spacing.four,
-    paddingTop: Spacing.two,
     maxHeight: '85%',
+    borderTopLeftRadius: Spacing.three,
+    borderTopRightRadius: Spacing.three,
+    paddingHorizontal: Spacing.three,
+    paddingTop: Spacing.two,
   },
   handle: {
-    width: 40,
+    alignSelf: 'center',
+    width: 44,
     height: 4,
     borderRadius: 2,
-    alignSelf: 'center',
     marginBottom: Spacing.two,
   },
   header: {
     flexDirection: 'row',
-    justifyContent: 'space-between',
     alignItems: 'center',
-    paddingHorizontal: Spacing.three,
+    justifyContent: 'space-between',
     paddingBottom: Spacing.two,
   },
   closeButton: {
     color: '#208AEF',
   },
   scrollContent: {
-    paddingHorizontal: Spacing.three,
-    paddingBottom: Spacing.three,
     gap: Spacing.two,
+    paddingBottom: Spacing.three,
   },
   chipRow: {
     flexDirection: 'row',
     flexWrap: 'wrap',
-    gap: Spacing.two,
+    gap: Spacing.one,
   },
   chip: {
     paddingVertical: Spacing.one,
-    paddingHorizontal: Spacing.three,
+    paddingHorizontal: Spacing.two,
     borderRadius: Spacing.five,
+  },
+  chipLabelSelected: {
+    color: '#ffffff',
+    fontWeight: '600',
   },
   dateRow: {
     flexDirection: 'row',
+    alignItems: 'center',
     gap: Spacing.two,
   },
-  pickOnMapLabel: {
-    color: '#208AEF',
-    fontWeight: '600',
-  },
-  dateField: {
-    flex: 1,
-    gap: Spacing.one,
-  },
   input: {
-    height: 36,
     borderRadius: Spacing.two,
     paddingHorizontal: Spacing.two,
+    paddingVertical: Spacing.two,
     fontSize: 14,
   },
-  pressed: {
-    opacity: 0.7,
+  dateInput: {
+    flex: 1,
   },
-  inactive: {
-    opacity: 0.5,
+  linkRow: {
+    flexDirection: 'row',
+    gap: Spacing.three,
+  },
+  linkLabel: {
+    color: '#208AEF',
+    fontWeight: '600',
   },
   bottomBar: {
     flexDirection: 'row',
     gap: Spacing.two,
-    paddingHorizontal: Spacing.three,
     paddingTop: Spacing.two,
   },
   bottomButton: {
     flex: 1,
-    height: 44,
+    paddingVertical: Spacing.two,
     borderRadius: Spacing.two,
-    justifyContent: 'center',
     alignItems: 'center',
-  },
-  doneButton: {
-    backgroundColor: '#3C3C3E',
   },
   bottomButtonLabel: {
     fontWeight: '600',
   },
+  doneButton: {
+    backgroundColor: '#208AEF',
+  },
   doneButtonLabel: {
     color: '#ffffff',
+  },
+  inactive: {
+    opacity: 0.5,
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

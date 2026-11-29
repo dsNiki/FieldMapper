@@ -1,62 +1,89 @@
-import { Image } from 'expo-image';
-import { useState } from 'react';
+import { router } from 'expo-router';
+import { useMemo, useState } from 'react';
 import {
   ActivityIndicator,
+  Alert,
   FlatList,
   Pressable,
   StyleSheet,
   TextInput,
   useColorScheme,
-  useWindowDimensions,
   View,
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 
 import { EmptyState } from '@/components/EmptyState';
+import { FeatureListItem } from '@/components/FeatureListItem';
 import { FilterPanel } from '@/components/FilterPanel';
-import { PhotoGridItem } from '@/components/PhotoGridItem';
-import { PhotoPickerSheet } from '@/components/PhotoPickerSheet';
 import { ThemedText } from '@/components/themed-text';
 import { ThemedView } from '@/components/themed-view';
 import { ViewToggle } from '@/components/ViewToggle';
 import { Colors, Spacing } from '@/constants/theme';
+import { useDraftFeature } from '@/context/DraftFeatureContext';
+import { Feature } from '@/db/types';
+import { useCategories } from '@/hooks/useCategories';
 import { useFilters } from '@/hooks/useFilters';
+import { shareExport } from '@/services/exportService';
 
-const COLUMNS = 3;
-
+/** Tabular view of the collected features, with export for the whole survey. */
 export default function ListScreen() {
-  const [pickerVisible, setPickerVisible] = useState(false);
   const [filtersVisible, setFiltersVisible] = useState(false);
+  const [exporting, setExporting] = useState(false);
+
   const colorScheme = useColorScheme() ?? 'light';
   const colors = Colors[colorScheme === 'unspecified' ? 'light' : colorScheme];
-  const { width } = useWindowDimensions();
 
-  const { filteredPhotos, loading, failed, query, setQuery, isFiltering, clearFilters } =
+  const { filteredFeatures, loading, failed, query, setQuery, isFiltering, clearFilters } =
     useFilters();
+  const { categories } = useCategories();
+  const { clearDraft } = useDraftFeature();
 
-  // Fix elemszélesség, hogy az utolsó, nem teli sor elemei se nyúljanak meg
-  const itemSize = (width - 2 * Spacing.three - (COLUMNS - 1) * Spacing.two) / COLUMNS;
+  const categoryNames = useMemo(
+    () => new Map(categories.map(category => [category.id, category.name])),
+    [categories],
+  );
+
+  function startDrawing() {
+    clearDraft();
+    router.push('/feature/draw');
+  }
+
+  function openFeature(feature: Feature) {
+    router.push(`/feature/${feature.id}`);
+  }
+
+  /**
+   * Exports exactly what the list shows, filters included – the surveyor can
+   * narrow down to one day or one feature class and hand off just that.
+   */
+  async function handleExport(format: 'geojson' | 'csv') {
+    if (exporting || filteredFeatures.length === 0) return;
+
+    setExporting(true);
+    try {
+      await shareExport(filteredFeatures, categoryNames, format);
+    } catch (err) {
+      Alert.alert(
+        'Export failed',
+        err instanceof Error ? err.message : 'The export could not be shared.',
+      );
+    } finally {
+      setExporting(false);
+    }
+  }
 
   return (
     <ThemedView style={styles.container}>
-      <Image
-        source={require('@/assets/images/background_for_list.png')}
-        style={styles.background}
-        contentFit="cover"
-        pointerEvents="none"
-      />
-
       <SafeAreaView style={styles.safeArea}>
-        {/* Header: Search + Toggle */}
         <View style={styles.header}>
           <TextInput
             style={[
               styles.searchBar,
               { backgroundColor: colors.backgroundElement, color: colors.text },
             ]}
-            placeholder="Search..."
+            placeholder="Search features..."
             placeholderTextColor={colors.textSecondary}
-            accessibilityLabel="Keresés"
+            accessibilityLabel="Search features"
             value={query}
             onChangeText={setQuery}
             autoCorrect={false}
@@ -65,85 +92,121 @@ export default function ListScreen() {
           <ViewToggle />
         </View>
 
-        {/* Fotórács */}
-        <View style={styles.content}>
-          <ThemedText type="smallBold" style={styles.resultsTitle}>
-            Results
+        {/* Survey-level summary and export */}
+        <View style={styles.summaryRow}>
+          <ThemedText type="small" themeColor="textSecondary">
+            {filteredFeatures.length} {filteredFeatures.length === 1 ? 'feature' : 'features'}
           </ThemedText>
-          <View style={[styles.titleRule, { backgroundColor: colors.backgroundSelected }]} />
 
-          {loading ? (
-            <View style={styles.centered}>
-              <ActivityIndicator color={colors.textSecondary} />
-            </View>
-          ) : failed ? (
-            <EmptyState
-              icon="⚠️"
-              title="A fotók betöltése nem sikerült"
-              description="Lépj ki a nézetből és gyere vissza az újrapróbálkozáshoz."
-            />
-          ) : (
-            <FlatList
-              data={filteredPhotos}
-              keyExtractor={item => String(item.id)}
-              numColumns={COLUMNS}
-              renderItem={({ item }) => <PhotoGridItem photo={item} size={itemSize} />}
-              columnWrapperStyle={styles.row}
-              contentContainerStyle={
-                filteredPhotos.length === 0 ? styles.emptyContent : styles.gridContent
-              }
-              ListEmptyComponent={
-                isFiltering ? (
-                  <EmptyState
-                    title="No matching photos"
-                    description="Nincs a szűrőknek megfelelő fotó. Próbáld módosítani a keresést."
-                    actionLabel="Clear filters"
-                    onAction={clearFilters}
-                  />
-                ) : (
-                  <EmptyState
-                    title="No photos yet"
-                    description="Add a photo with the camera or from your gallery."
-                    actionLabel="Add photo"
-                    onAction={() => setPickerVisible(true)}
-                  />
-                )
-              }
-              showsVerticalScrollIndicator={false}
-            />
-          )}
+          <View style={styles.exportRow}>
+            <Pressable
+              onPress={() => handleExport('geojson')}
+              disabled={exporting || filteredFeatures.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Export as GeoJSON"
+              accessibilityState={{ disabled: exporting || filteredFeatures.length === 0 }}
+            >
+              <ThemedText
+                type="small"
+                style={[
+                  styles.linkLabel,
+                  (exporting || filteredFeatures.length === 0) && styles.inactive,
+                ]}
+              >
+                GeoJSON
+              </ThemedText>
+            </Pressable>
+
+            <Pressable
+              onPress={() => handleExport('csv')}
+              disabled={exporting || filteredFeatures.length === 0}
+              accessibilityRole="button"
+              accessibilityLabel="Export as CSV"
+              accessibilityState={{ disabled: exporting || filteredFeatures.length === 0 }}
+            >
+              <ThemedText
+                type="small"
+                style={[
+                  styles.linkLabel,
+                  (exporting || filteredFeatures.length === 0) && styles.inactive,
+                ]}
+              >
+                CSV
+              </ThemedText>
+            </Pressable>
+          </View>
         </View>
 
-        {/* Alsó sáv: Filters + kameraikon */}
+        {loading ? (
+          <View style={styles.centered}>
+            <ActivityIndicator color={colors.textSecondary} />
+          </View>
+        ) : failed ? (
+          <EmptyState
+            icon="⚠️"
+            title="Could not load the survey"
+            description="Reading the local database failed. Restart the app and try again."
+          />
+        ) : (
+          <FlatList
+            data={filteredFeatures}
+            keyExtractor={feature => String(feature.id)}
+            contentContainerStyle={styles.listContent}
+            renderItem={({ item }) => (
+              <FeatureListItem
+                feature={item}
+                categoryName={
+                  item.category_id === null ? null : (categoryNames.get(item.category_id) ?? null)
+                }
+                onPress={openFeature}
+              />
+            )}
+            ListEmptyComponent={
+              isFiltering ? (
+                <EmptyState
+                  icon="🔍"
+                  title="No features match the filters"
+                  description="Adjust or clear the filters to see your other records."
+                  actionLabel="Clear filters"
+                  onAction={clearFilters}
+                />
+              ) : (
+                <EmptyState
+                  icon="🗺️"
+                  title="No features collected yet"
+                  description="Draw a point, line or polygon to record your first observation."
+                  actionLabel="New feature"
+                  onAction={startDrawing}
+                />
+              )
+            }
+          />
+        )}
+
         <View style={styles.bottomBar}>
           <Pressable
             style={[styles.filtersButton, { backgroundColor: colors.backgroundElement }]}
             onPress={() => setFiltersVisible(true)}
             accessibilityRole="button"
-            accessibilityLabel={isFiltering ? 'Szűrők (aktív)' : 'Szűrők'}
+            accessibilityLabel={isFiltering ? 'Filters (active)' : 'Filters'}
           >
             <ThemedText type="small">Filters</ThemedText>
-            {/* Aktív szűrő jelző pont */}
             {isFiltering && <View style={styles.filtersBadge} />}
           </Pressable>
 
           <Pressable
-            style={[styles.cameraButton, { backgroundColor: colors.backgroundElement }]}
-            onPress={() => setPickerVisible(true)}
+            style={({ pressed }) => [styles.drawButton, pressed && styles.pressed]}
+            onPress={startDrawing}
             accessibilityRole="button"
-            accessibilityLabel="Fotó hozzáadása"
+            accessibilityLabel="New feature"
           >
-            <Image
-              source={require('@/assets/images/camera_icon.png')}
-              style={styles.cameraIcon}
-              contentFit="contain"
-              tintColor={colors.text}
-            />
+            <ThemedText type="small" style={styles.drawButtonLabel}>
+              + New feature
+            </ThemedText>
           </Pressable>
         </View>
       </SafeAreaView>
 
-      <PhotoPickerSheet visible={pickerVisible} onClose={() => setPickerVisible(false)} />
       <FilterPanel visible={filtersVisible} onClose={() => setFiltersVisible(false)} />
     </ThemedView>
   );
@@ -152,14 +215,6 @@ export default function ListScreen() {
 const styles = StyleSheet.create({
   container: {
     flex: 1,
-  },
-  background: {
-    position: 'absolute',
-    top: 0,
-    right: 0,
-    bottom: 0,
-    left: 0,
-    opacity: 0.18,
   },
   safeArea: {
     flex: 1,
@@ -178,32 +233,33 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.three,
     fontSize: 15,
   },
-  content: {
-    flex: 1,
+  summaryRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
     paddingHorizontal: Spacing.three,
-    paddingTop: Spacing.two,
+    paddingBottom: Spacing.two,
   },
-  resultsTitle: {
-    fontSize: 18,
+  exportRow: {
+    flexDirection: 'row',
+    gap: Spacing.three,
   },
-  titleRule: {
-    height: 1,
-    marginTop: Spacing.one,
-    marginBottom: Spacing.two,
+  linkLabel: {
+    color: '#208AEF',
+    fontWeight: '600',
+  },
+  inactive: {
+    opacity: 0.4,
   },
   centered: {
     flex: 1,
     justifyContent: 'center',
     alignItems: 'center',
   },
-  row: {
+  listContent: {
+    paddingHorizontal: Spacing.three,
+    paddingBottom: Spacing.three,
     gap: Spacing.two,
-  },
-  gridContent: {
-    gap: Spacing.two,
-    paddingBottom: Spacing.two,
-  },
-  emptyContent: {
     flexGrow: 1,
   },
   bottomBar: {
@@ -211,7 +267,7 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     paddingHorizontal: Spacing.three,
     paddingBottom: Spacing.two,
-    paddingTop: Spacing.one,
+    paddingTop: Spacing.two,
     gap: Spacing.two,
   },
   filtersButton: {
@@ -229,15 +285,19 @@ const styles = StyleSheet.create({
     borderRadius: 4,
     backgroundColor: '#E53935',
   },
-  cameraButton: {
-    width: 44,
+  drawButton: {
+    flex: 1,
     height: 44,
-    borderRadius: 22,
+    borderRadius: Spacing.five,
+    backgroundColor: '#208AEF',
     justifyContent: 'center',
     alignItems: 'center',
   },
-  cameraIcon: {
-    width: 24,
-    height: 24,
+  drawButtonLabel: {
+    color: '#ffffff',
+    fontWeight: '700',
+  },
+  pressed: {
+    opacity: 0.7,
   },
 });

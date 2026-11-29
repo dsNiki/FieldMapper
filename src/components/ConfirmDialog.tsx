@@ -19,7 +19,7 @@ export function ConfirmDialog({
   title,
   message,
   confirmLabel = 'OK',
-  cancelLabel = 'Mégse',
+  cancelLabel = 'Cancel',
   destructive = false,
   onConfirm,
   onCancel,

@@ -2,10 +2,10 @@ const fs = require('fs');
 const path = require('path');
 
 /**
- * Egy változó kiolvasása a projekt .env fájljából.
+ * Reads one variable from the project's .env file.
  *
- * Azért olvassuk be kézzel, hogy ne függjünk attól, mikor tölti be a
- * környezeti változókat az Expo CLI az app konfiguráció kiértékeléséhez.
+ * Parsed by hand so the config does not depend on when the Expo CLI happens to
+ * load environment variables while evaluating the app config.
  */
 function readFromEnvFile(name) {
   const envPath = path.resolve(__dirname, '.env');
@@ -22,7 +22,7 @@ function readFromEnvFile(name) {
 
     if (line.slice(0, separator).trim() !== name) continue;
 
-    // Az esetleges idézőjeleket levágjuk az értékről
+    // Strip surrounding quotes, if any
     const value = line
       .slice(separator + 1)
       .trim()
@@ -34,21 +34,23 @@ function readFromEnvFile(name) {
 }
 
 /**
- * Dinamikus app konfiguráció.
+ * Dynamic app configuration.
  *
- * Az app.json statikus értékeit kapja meg `config`-ként, és kiegészíti a
- * react-native-maps plugin Android Google Maps API kulcsával. A kulcs
- * környezeti változóból vagy a .env fájlból jön, így nem kerül
- * verziókövetésbe.
+ * Receives the static values from app.json as `config` and appends the
+ * react-native-maps plugin with the Android Google Maps API key. The key comes
+ * from an environment variable or the .env file, so it never enters version
+ * control.
  */
 module.exports = ({ config }) => {
   const androidGoogleMapsApiKey =
     process.env.GOOGLE_MAPS_API_KEY_ANDROID || readFromEnvFile('GOOGLE_MAPS_API_KEY_ANDROID');
 
   if (!androidGoogleMapsApiKey) {
-    // Kulcs nélkül nem kerül bele a natív manifestbe, és a térkép üres marad
+    // Without a key nothing is written into the native manifest and the map
+    // renders as an empty grey surface.
     console.warn(
-      '[app.config] GOOGLE_MAPS_API_KEY_ANDROID nincs beállítva – a térkép nem fog betölteni.',
+      '[app.config] GOOGLE_MAPS_API_KEY_ANDROID is not set – the map will not load. ' +
+        'See .env.example.',
     );
   }
 
