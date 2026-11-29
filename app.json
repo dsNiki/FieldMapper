@@ -1,7 +1,7 @@
 {
   "expo": {
     "name": "FieldMapper",
-    "slug": "MomentsMap",
+    "slug": "FieldMapper",
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
@@ -65,8 +65,9 @@
     "extra": {
       "router": {},
       "eas": {
-        "projectId": "7bc328cf-8455-4135-afd2-7176fb40be66"
+        "projectId": "567e02ed-2d94-4fbd-b277-a3d8811a71d2"
       }
-    }
+    },
+    "owner": "dsniki"
   }
 }
